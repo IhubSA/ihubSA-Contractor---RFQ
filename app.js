@@ -3747,7 +3747,7 @@ function switchAdminTab(tabName, button) {
   } else if (tabName === 'settings') {
     loadSettingsTab();
   } else if (tabName === 'reports') {
-    loadAdminReports();
+    initReportDates('report');
   }
 }
 
@@ -3762,86 +3762,436 @@ const PIPELINE_COLORS = {
   response_received: { color: '#1ABC9C', label: 'Response Received' }
 };
 
-async function loadAdminReports() {
-  const companyId = currentCompany ? currentCompany.id : null;
-  if (!companyId) return;
+// --- Date Range Helper ---
+function setReportDateRange(range, prefix) {
+  const fromEl = document.getElementById(prefix + '-date-from');
+  const toEl = document.getElementById(prefix + '-date-to');
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  toEl.value = today;
+  if (range === 'week') {
+    const d = new Date(now); d.setDate(d.getDate() - d.getDay() + 1);
+    fromEl.value = d.toISOString().slice(0, 10);
+  } else if (range === 'month') {
+    fromEl.value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-01';
+  } else if (range === 'quarter') {
+    const qm = Math.floor(now.getMonth() / 3) * 3;
+    fromEl.value = now.getFullYear() + '-' + String(qm + 1).padStart(2, '0') + '-01';
+  } else if (range === 'year') {
+    fromEl.value = now.getFullYear() + '-01-01';
+  }
+}
 
-  // Show loading state
-  const summaryEl = document.getElementById('reports-summary-cards');
-  summaryEl.innerHTML = '<p style="color:var(--border); font-size:14px;">Loading reports...</p>';
+function initReportDates(prefix) {
+  const fromEl = document.getElementById(prefix + '-date-from');
+  const toEl = document.getElementById(prefix + '-date-to');
+  if (!fromEl.value) setReportDateRange('month', prefix);
+}
+
+// --- RFQ Status Derivation ---
+function deriveRfqStatus(rfq) {
+  if (rfq.is_withdrawn) return { label: 'Withdrawn', color: '#95A5A6' };
+  if (rfq.is_draft && !rfq.is_released) return { label: 'Draft', color: '#BDC3C7' };
+  const now = new Date();
+  const deadline = new Date(rfq.deadline);
+  if (rfq.is_released && deadline >= now) return { label: 'Active', color: '#27AE60' };
+  return { label: 'Closed', color: '#E74C3C' };
+}
+
+// --- Company Admin Report Generator ---
+async function generateAdminReport() {
+  const companyId = currentCompany ? currentCompany.id : null;
+  if (!companyId) { showToast('No company selected.', 'error'); return; }
+
+  const fromDate = document.getElementById('report-date-from').value;
+  const toDate = document.getElementById('report-date-to').value;
+  if (!fromDate || !toDate) { showToast('Please select a date range.', 'error'); return; }
+
+  const btn = document.getElementById('admin-generate-report-btn');
+  btn.disabled = true; btn.textContent = 'Generating...';
+  const outputEl = document.getElementById('admin-report-output');
+  const contentEl = document.getElementById('admin-report-content');
+  outputEl.style.display = 'none';
 
   try {
-    // Fetch RFQs for this company
+    // Fetch RFQs
     const { data: rfqs, error: rfqErr } = await client
       .from('rfqs')
       .select('id, rfq_name, project_name, deadline, is_withdrawn, is_draft, is_released, released_at, created_at')
       .eq('company_id', companyId)
+      .gte('created_at', fromDate + 'T00:00:00')
+      .lte('created_at', toDate + 'T23:59:59')
       .order('created_at', { ascending: false });
     if (rfqErr) throw rfqErr;
 
-    // Fetch all submissions for this company's RFQs
-    const rfqIds = (rfqs || []).map(r => r.id);
+    // Fetch submissions for ALL company RFQs (not just date-filtered)
+    const { data: allCompRfqs } = await client
+      .from('rfqs').select('id').eq('company_id', companyId);
+    const allRfqIds = (allCompRfqs || []).map(r => r.id);
     let submissions = [];
-    if (rfqIds.length > 0) {
+    if (allRfqIds.length > 0) {
       const { data: subs, error: subErr } = await client
         .from('rfq_submissions')
         .select('id, rfq_id, contractor_name, contractor_email, status, created_at, quoted_price')
-        .in('rfq_id', rfqIds)
+        .in('rfq_id', allRfqIds)
+        .gte('created_at', fromDate + 'T00:00:00')
+        .lte('created_at', toDate + 'T23:59:59')
         .order('created_at', { ascending: false });
       if (subErr) throw subErr;
       submissions = subs || [];
     }
 
-    // --- Summary Cards ---
-    const totalRFQs = (rfqs || []).length;
-    const activeRFQs = (rfqs || []).filter(r => !r.is_withdrawn && !r.is_draft && r.is_released && new Date(r.deadline) >= new Date()).length;
-    const totalSubs = submissions.length;
-    const uniqueSuppliers = new Set(submissions.map(s => s.contractor_email)).size;
+    // Which sections are checked
+    const sec = {
+      summary: document.getElementById('rpt-sec-summary').checked,
+      register: document.getElementById('rpt-sec-register').checked,
+      statusChart: document.getElementById('rpt-sec-status-chart').checked,
+      appsPerRfq: document.getElementById('rpt-sec-apps-per-rfq').checked,
+      supplierResponse: document.getElementById('rpt-sec-supplier-response').checked,
+      submissionStatus: document.getElementById('rpt-sec-submission-status').checked,
+      questions: document.getElementById('rpt-sec-questions').checked
+    };
 
-    summaryEl.innerHTML = renderSummaryCard('Total RFQs', totalRFQs, '#1B3A5C')
-      + renderSummaryCard('Active RFQs', activeRFQs, '#27AE60')
-      + renderSummaryCard('Total Submissions', totalSubs, '#E67E22')
-      + renderSummaryCard('Unique Suppliers', uniqueSuppliers, '#2980B9');
+    const companyName = currentCompany.name || 'Company';
+    const allRfqs = rfqs || [];
+    const dateLabel = new Date(fromDate).toLocaleDateString('en-ZA') + ' — ' + new Date(toDate).toLocaleDateString('en-ZA');
 
-    // --- Pipeline Chart ---
-    const statusCounts = {};
-    submissions.forEach(s => {
-      statusCounts[s.status] = (statusCounts[s.status] || 0) + 1;
-    });
-    renderPipelineChart('reports-pipeline-chart', 'reports-pipeline-legend', statusCounts, totalSubs);
+    // Build HTML report
+    let html = `<div style="text-align:center; margin-bottom:32px; border-bottom:3px solid #1B3A5C; padding-bottom:20px;">
+      <h1 style="margin:0 0 4px 0; color:#1B3A5C; font-size:24px;">${escapeHtmlClient(companyName)}</h1>
+      <h2 style="margin:0 0 8px 0; color:#E67E22; font-size:18px;">RFQ Performance Report</h2>
+      <p style="margin:0; color:#666; font-size:13px;">Period: ${dateLabel} &nbsp;|&nbsp; Generated: ${new Date().toLocaleDateString('en-ZA')}</p>
+    </div>`;
 
-    // --- Monthly Chart ---
-    renderMonthlyChart('reports-monthly-chart', submissions);
+    // --- Executive Summary ---
+    if (sec.summary) {
+      const activeRfqs = allRfqs.filter(r => deriveRfqStatus(r).label === 'Active').length;
+      const closedRfqs = allRfqs.filter(r => deriveRfqStatus(r).label === 'Closed').length;
+      const uniqueSuppliers = new Set(submissions.map(s => s.contractor_email)).size;
+      const approved = submissions.filter(s => s.status === 'approved').length;
+      const avgPerRfq = allRfqs.length > 0 ? (submissions.length / allRfqs.length).toFixed(1) : '0';
 
-    // --- RFQ Performance Table ---
-    const tbody = document.querySelector('#reports-rfq-table tbody');
-    if (rfqs && rfqs.length > 0) {
-      tbody.innerHTML = rfqs.map(rfq => {
-        const rfqSubs = submissions.filter(s => s.rfq_id === rfq.id);
-        const status = rfqListingStatus(rfq);
-        const approved = rfqSubs.filter(s => s.status === 'approved').length;
-        const rejected = rfqSubs.filter(s => s.status === 'rejected').length;
-        return `<tr style="border-bottom:1px solid var(--border);">
-          <td style="padding:10px 8px; font-weight:600;">${escapeHtmlClient(rfq.rfq_name || rfq.project_name || 'Untitled')}</td>
-          <td style="padding:10px 8px;">${rfq.deadline ? new Date(rfq.deadline).toLocaleDateString('en-ZA') : '—'}</td>
-          <td style="padding:10px 8px;"><span style="display:inline-block; padding:3px 10px; border-radius:12px; font-size:12px; font-weight:600; background:${status.bg}; color:${status.color};">${status.label}</span></td>
-          <td style="padding:10px 8px; text-align:center; font-weight:600;">${rfqSubs.length}</td>
-          <td style="padding:10px 8px; text-align:center; color:#27AE60; font-weight:600;">${approved}</td>
-          <td style="padding:10px 8px; text-align:center; color:#E74C3C; font-weight:600;">${rejected}</td>
-        </tr>`;
-      }).join('');
-    } else {
-      tbody.innerHTML = '<tr><td colspan="6" style="padding:20px; text-align:center; color:var(--border);">No RFQs found.</td></tr>';
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Executive Summary</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:14px;">
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600; width:50%;">Total RFQs Published</td><td style="padding:8px 12px;">${allRfqs.length}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Active RFQs</td><td style="padding:8px 12px; color:#27AE60; font-weight:600;">${activeRfqs}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Closed RFQs</td><td style="padding:8px 12px;">${closedRfqs}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Total Submissions Received</td><td style="padding:8px 12px; font-weight:600;">${submissions.length}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Unique Suppliers</td><td style="padding:8px 12px;">${uniqueSuppliers}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Approved Submissions</td><td style="padding:8px 12px; color:#27AE60; font-weight:600;">${approved}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Average Submissions per RFQ</td><td style="padding:8px 12px;">${avgPerRfq}</td></tr>
+      </table>`;
     }
 
-    // Store for CSV download
-    window._adminReportRFQs = rfqs || [];
-    window._adminReportSubs = submissions;
+    // --- RFQ Register ---
+    if (sec.register) {
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">RFQ Register</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+        <thead><tr style="background:#1B3A5C; color:white;">
+          <th style="padding:8px 10px; text-align:left;">RFQ Name</th>
+          <th style="padding:8px 10px; text-align:left;">Project</th>
+          <th style="padding:8px 10px; text-align:center;">Deadline</th>
+          <th style="padding:8px 10px; text-align:center;">Status</th>
+          <th style="padding:8px 10px; text-align:center;">Submissions</th>
+        </tr></thead><tbody>`;
+      if (allRfqs.length === 0) {
+        html += '<tr><td colspan="5" style="padding:16px; text-align:center; color:#999;">No RFQs in this period.</td></tr>';
+      } else {
+        allRfqs.forEach(r => {
+          const st = deriveRfqStatus(r);
+          const subCount = submissions.filter(s => s.rfq_id === r.id).length;
+          html += `<tr style="border-bottom:1px solid #eee;">
+            <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(r.rfq_name || r.project_name || 'Untitled')}</td>
+            <td style="padding:8px 10px;">${escapeHtmlClient(r.project_name || '—')}</td>
+            <td style="padding:8px 10px; text-align:center;">${r.deadline ? new Date(r.deadline).toLocaleDateString('en-ZA') : '—'}</td>
+            <td style="padding:8px 10px; text-align:center;"><span style="color:${st.color}; font-weight:600;">${st.label}</span></td>
+            <td style="padding:8px 10px; text-align:center; font-weight:600;">${subCount}</td>
+          </tr>`;
+        });
+      }
+      html += '</tbody></table>';
+    }
+
+    // --- RFQ Status Chart ---
+    if (sec.statusChart) {
+      const statusGroups = { Active: 0, Closed: 0, Withdrawn: 0, Draft: 0 };
+      allRfqs.forEach(r => { const s = deriveRfqStatus(r).label; statusGroups[s] = (statusGroups[s] || 0) + 1; });
+      const statusColors = { Active: '#27AE60', Closed: '#E74C3C', Withdrawn: '#95A5A6', Draft: '#BDC3C7' };
+      const total = allRfqs.length || 1;
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">RFQ Status Chart</h3>
+      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
+      Object.entries(statusGroups).forEach(([label, count]) => {
+        if (count === 0) return;
+        const pct = ((count / total) * 100).toFixed(1);
+        html += `<div style="width:${pct}%; background:${statusColors[label]}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;" title="${label}: ${count}">${count}</div>`;
+      });
+      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
+      Object.entries(statusGroups).forEach(([label, count]) => {
+        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${statusColors[label]}; vertical-align:middle; margin-right:4px;"></span>${label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
+      });
+      html += '</div>';
+    }
+
+    // --- Applications per RFQ ---
+    if (sec.appsPerRfq) {
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Applications per RFQ</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+        <thead><tr style="background:#1B3A5C; color:white;">
+          <th style="padding:8px 10px; text-align:left;">RFQ Name</th>
+          <th style="padding:8px 10px; text-align:center;">Total</th>
+          <th style="padding:8px 10px; text-align:center;">Approved</th>
+          <th style="padding:8px 10px; text-align:center;">Rejected</th>
+          <th style="padding:8px 10px; text-align:center;">Under Review</th>
+          <th style="padding:8px 10px; text-align:center;">Pending</th>
+        </tr></thead><tbody>`;
+      allRfqs.forEach(r => {
+        const rfqSubs = submissions.filter(s => s.rfq_id === r.id);
+        html += `<tr style="border-bottom:1px solid #eee;">
+          <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(r.rfq_name || r.project_name || 'Untitled')}</td>
+          <td style="padding:8px 10px; text-align:center; font-weight:700;">${rfqSubs.length}</td>
+          <td style="padding:8px 10px; text-align:center; color:#27AE60; font-weight:600;">${rfqSubs.filter(s => s.status === 'approved').length}</td>
+          <td style="padding:8px 10px; text-align:center; color:#E74C3C; font-weight:600;">${rfqSubs.filter(s => s.status === 'rejected').length}</td>
+          <td style="padding:8px 10px; text-align:center; color:#F39C12;">${rfqSubs.filter(s => s.status === 'under_review').length}</td>
+          <td style="padding:8px 10px; text-align:center;">${rfqSubs.filter(s => s.status === 'submitted').length}</td>
+        </tr>`;
+      });
+      html += '</tbody></table>';
+    }
+
+    // --- Supplier Response ---
+    if (sec.supplierResponse) {
+      const supplierMap = {};
+      submissions.forEach(s => {
+        if (!supplierMap[s.contractor_email]) supplierMap[s.contractor_email] = { name: s.contractor_name, email: s.contractor_email, count: 0, approved: 0 };
+        supplierMap[s.contractor_email].count++;
+        if (s.status === 'approved') supplierMap[s.contractor_email].approved++;
+      });
+      const sortedSuppliers = Object.values(supplierMap).sort((a, b) => b.count - a.count);
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Supplier Response</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+        <thead><tr style="background:#1B3A5C; color:white;">
+          <th style="padding:8px 10px; text-align:left;">Supplier</th>
+          <th style="padding:8px 10px; text-align:left;">Email</th>
+          <th style="padding:8px 10px; text-align:center;">Submissions</th>
+          <th style="padding:8px 10px; text-align:center;">Approved</th>
+        </tr></thead><tbody>`;
+      if (sortedSuppliers.length === 0) {
+        html += '<tr><td colspan="4" style="padding:16px; text-align:center; color:#999;">No supplier responses in this period.</td></tr>';
+      } else {
+        sortedSuppliers.forEach(sup => {
+          html += `<tr style="border-bottom:1px solid #eee;">
+            <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(sup.name || '—')}</td>
+            <td style="padding:8px 10px;">${escapeHtmlClient(sup.email)}</td>
+            <td style="padding:8px 10px; text-align:center; font-weight:600;">${sup.count}</td>
+            <td style="padding:8px 10px; text-align:center; color:#27AE60; font-weight:600;">${sup.approved}</td>
+          </tr>`;
+        });
+      }
+      html += '</tbody></table>';
+    }
+
+    // --- Submission Status ---
+    if (sec.submissionStatus) {
+      const statusCounts = {};
+      submissions.forEach(s => { statusCounts[s.status] = (statusCounts[s.status] || 0) + 1; });
+      const orderedStatuses = ['submitted', 'under_review', 'info_requested', 'response_received', 'approved', 'rejected'];
+      const total = submissions.length || 1;
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Submission Status</h3>
+      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
+      orderedStatuses.forEach(status => {
+        const count = statusCounts[status] || 0;
+        if (count === 0) return;
+        const pct = ((count / total) * 100).toFixed(1);
+        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
+        html += `<div style="width:${pct}%; background:${info.color}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;">${count}</div>`;
+      });
+      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
+      orderedStatuses.forEach(status => {
+        const count = statusCounts[status] || 0;
+        if (count === 0) return;
+        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
+        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${info.color}; vertical-align:middle; margin-right:4px;"></span>${info.label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
+      });
+      html += '</div>';
+    }
+
+    // --- Questions & Clarifications ---
+    if (sec.questions) {
+      const infoSubs = submissions.filter(s => s.status === 'info_requested' || s.status === 'response_received');
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Questions &amp; Clarifications</h3>`;
+      if (infoSubs.length === 0) {
+        html += '<p style="color:#999; margin-bottom:24px;">No clarification requests in this period.</p>';
+      } else {
+        html += `<table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+          <thead><tr style="background:#1B3A5C; color:white;">
+            <th style="padding:8px 10px; text-align:left;">Supplier</th>
+            <th style="padding:8px 10px; text-align:left;">Email</th>
+            <th style="padding:8px 10px; text-align:center;">Status</th>
+            <th style="padding:8px 10px; text-align:center;">Date</th>
+          </tr></thead><tbody>`;
+        infoSubs.forEach(s => {
+          const statusLabel = s.status === 'info_requested' ? 'Info Requested' : 'Response Received';
+          const statusColor = s.status === 'info_requested' ? '#8E44AD' : '#1ABC9C';
+          html += `<tr style="border-bottom:1px solid #eee;">
+            <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(s.contractor_name || '—')}</td>
+            <td style="padding:8px 10px;">${escapeHtmlClient(s.contractor_email)}</td>
+            <td style="padding:8px 10px; text-align:center;"><span style="color:${statusColor}; font-weight:600;">${statusLabel}</span></td>
+            <td style="padding:8px 10px; text-align:center;">${new Date(s.created_at).toLocaleDateString('en-ZA')}</td>
+          </tr>`;
+        });
+        html += '</tbody></table>';
+      }
+    }
+
+    contentEl.innerHTML = html;
+    outputEl.style.display = 'block';
+
+    // Store for download
+    window._adminReportData = { html, companyName, dateLabel, rfqs: allRfqs, submissions, sections: sec };
 
   } catch (err) {
-    console.error('Error loading admin reports:', err);
-    summaryEl.innerHTML = '<p style="color:#E74C3C;">Failed to load reports. Please try again.</p>';
+    console.error('Error generating admin report:', err);
+    showToast('Failed to generate report: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Generate Report';
   }
+}
+
+// --- PDF Download (Company Admin) ---
+function downloadAdminReportPDF() {
+  const d = window._adminReportData;
+  if (!d) return;
+  buildReportPDF(d.html, d.companyName + ' — RFQ Performance Report', d.companyName, d.dateLabel);
+}
+
+// --- Word Download (Company Admin) ---
+function downloadAdminReportWord() {
+  const d = window._adminReportData;
+  if (!d) return;
+  buildReportWordDoc(d.html, d.companyName + '_RFQ_Report');
+}
+
+// --- Shared: Build PDF from report HTML ---
+function buildReportPDF(htmlContent, title, companyName, dateLabel) {
+  try {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const pageWidth = doc.internal.pageSize.getWidth();
+
+    // Header bar
+    doc.setFillColor(27, 58, 92); // #1B3A5C
+    doc.rect(0, 0, pageWidth, 28, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(18);
+    doc.setFont('helvetica', 'bold');
+    doc.text(companyName || 'RFQ Hub', 14, 12);
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'normal');
+    doc.text('RFQ Performance Report', 14, 19);
+    doc.setFontSize(9);
+    doc.text('Period: ' + dateLabel + '  |  Generated: ' + new Date().toLocaleDateString('en-ZA'), 14, 25);
+
+    // Parse HTML tables to build the PDF
+    const tempDiv = document.createElement('div');
+    tempDiv.innerHTML = htmlContent;
+    let y = 36;
+
+    const headings = tempDiv.querySelectorAll('h3');
+    const tables = tempDiv.querySelectorAll('table');
+    let tableIndex = 0;
+
+    headings.forEach(heading => {
+      if (y > 270) { doc.addPage(); y = 20; }
+      doc.setFontSize(13);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(27, 58, 92);
+      doc.text(heading.textContent, 14, y);
+      y += 2;
+      doc.setDrawColor(221, 221, 221);
+      doc.line(14, y, pageWidth - 14, y);
+      y += 6;
+
+      // Find the next table or status bar after this heading
+      let nextEl = heading.nextElementSibling;
+      while (nextEl) {
+        if (nextEl.tagName === 'TABLE') {
+          const rows = [];
+          const headerCells = nextEl.querySelectorAll('thead th');
+          const headers = Array.from(headerCells).map(th => th.textContent.trim());
+          nextEl.querySelectorAll('tbody tr').forEach(tr => {
+            const cells = Array.from(tr.querySelectorAll('td')).map(td => td.textContent.trim());
+            if (cells.length > 0) rows.push(cells);
+          });
+          if (headers.length > 0 && rows.length > 0) {
+            doc.autoTable({
+              startY: y,
+              head: [headers],
+              body: rows,
+              margin: { left: 14, right: 14 },
+              styles: { fontSize: 9, cellPadding: 3 },
+              headStyles: { fillColor: [27, 58, 92], textColor: 255, fontStyle: 'bold' },
+              alternateRowStyles: { fillColor: [248, 249, 250] },
+              didDrawPage: function(data) { y = data.cursor.y + 8; }
+            });
+            y = doc.lastAutoTable.finalY + 10;
+          }
+          break;
+        } else if (nextEl.tagName === 'P' && nextEl.textContent.includes('No ')) {
+          doc.setFontSize(10);
+          doc.setFont('helvetica', 'italic');
+          doc.setTextColor(150, 150, 150);
+          doc.text(nextEl.textContent, 14, y);
+          y += 8;
+          break;
+        } else if (nextEl.tagName === 'H3') {
+          break;
+        }
+        nextEl = nextEl.nextElementSibling;
+      }
+    });
+
+    // Footer
+    const pageCount = doc.internal.getNumberOfPages();
+    for (let i = 1; i <= pageCount; i++) {
+      doc.setPage(i);
+      doc.setFontSize(8);
+      doc.setTextColor(150, 150, 150);
+      doc.text('Generated by RFQ Hub  |  Page ' + i + ' of ' + pageCount, pageWidth / 2, 290, { align: 'center' });
+    }
+
+    doc.save((companyName || 'RFQ_Report').replace(/\s+/g, '_') + '_Report.pdf');
+  } catch (err) {
+    console.error('PDF generation error:', err);
+    showToast('Failed to generate PDF. Please try again.', 'error');
+  }
+}
+
+// --- Shared: Build Word document from report HTML ---
+function buildReportWordDoc(htmlContent, filename) {
+  const wordHtml = `<html xmlns:o="urn:schemas-microsoft-com:office:office"
+    xmlns:w="urn:schemas-microsoft-com:office:word"
+    xmlns="http://www.w3.org/TR/REC-html40">
+    <head><meta charset="utf-8">
+    <style>
+      body { font-family: Calibri, Arial, sans-serif; font-size: 11pt; color: #333; margin: 40px; }
+      h1 { color: #1B3A5C; font-size: 20pt; margin-bottom: 2px; }
+      h2 { color: #E67E22; font-size: 15pt; margin-top: 0; }
+      h3 { color: #1B3A5C; font-size: 13pt; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+      table { border-collapse: collapse; width: 100%; margin-bottom: 16px; }
+      th { background-color: #1B3A5C; color: white; padding: 6px 8px; font-size: 10pt; text-align: left; }
+      td { padding: 5px 8px; font-size: 10pt; border-bottom: 1px solid #eee; }
+      tr:nth-child(even) td { background-color: #f8f9fa; }
+    </style></head><body>${htmlContent}</body></html>`;
+
+  const blob = new Blob(['﻿', wordHtml], { type: 'application/msword' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = (filename || 'Report').replace(/\s+/g, '_') + '.doc';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 function renderSummaryCard(label, value, color) {
@@ -3911,21 +4261,7 @@ function renderMonthlyChart(containerId, submissions) {
   container.innerHTML = html;
 }
 
-function downloadReportCSV(type) {
-  if (type === 'submissions' && window._adminReportSubs) {
-    const rows = [['RFQ ID', 'Contractor Name', 'Contractor Email', 'Status', 'Quoted Price', 'Submitted']];
-    window._adminReportSubs.forEach(s => {
-      rows.push([s.rfq_id, s.contractor_name, s.contractor_email, s.status, s.quoted_price || '', s.created_at]);
-    });
-    triggerCSVDownload(rows, 'submissions_report.csv');
-  } else if (type === 'rfqs' && window._adminReportRFQs) {
-    const rows = [['RFQ Name', 'Deadline', 'Created', 'Withdrawn', 'Draft', 'Released']];
-    window._adminReportRFQs.forEach(r => {
-      rows.push([r.rfq_name || r.project_name, r.deadline, r.created_at, r.is_withdrawn ? 'Yes' : 'No', r.is_draft ? 'Yes' : 'No', r.is_released ? 'Yes' : 'No']);
-    });
-    triggerCSVDownload(rows, 'rfqs_report.csv');
-  }
-}
+// downloadReportCSV removed — replaced by PDF/Word downloads above
 
 function triggerCSVDownload(rows, filename) {
   const csv = rows.map(row => row.map(cell => '"' + String(cell).replace(/"/g, '""') + '"').join(',')).join('\n');
@@ -4436,147 +4772,357 @@ function switchSuperAdminTab(tabName, button) {
   if (button) button.classList.add('active');
 
   if (tabName === 'super-reports') {
-    loadSuperAdminReports();
+    initReportDates('super-report');
   }
 }
 
-// ===== SUPER ADMIN — PLATFORM REPORTS =====
+// ===== SUPER ADMIN — PLATFORM REPORTS (Generator) =====
 
-async function loadSuperAdminReports() {
-  const summaryEl = document.getElementById('super-reports-summary');
-  summaryEl.innerHTML = '<p style="color:var(--border); font-size:14px;">Loading platform reports...</p>';
+async function generateSuperAdminReport() {
+  const fromDate = document.getElementById('super-report-date-from').value;
+  const toDate = document.getElementById('super-report-date-to').value;
+  if (!fromDate || !toDate) { showToast('Please select a date range.', 'error'); return; }
+
+  const btn = document.getElementById('super-generate-report-btn');
+  btn.disabled = true; btn.textContent = 'Generating...';
+  const outputEl = document.getElementById('super-report-output');
+  const contentEl = document.getElementById('super-report-content');
+  outputEl.style.display = 'none';
 
   try {
     // Fetch all companies
-    const { data: companies, error: compErr } = await client
-      .from('companies')
-      .select('id, name')
-      .order('name');
+    const { data: companies, error: compErr } = await client.from('companies').select('id, name').order('name');
     if (compErr) throw compErr;
 
-    // Fetch all RFQs
+    // Fetch RFQs in date range
     const { data: rfqs, error: rfqErr } = await client
       .from('rfqs')
       .select('id, rfq_name, project_name, deadline, is_withdrawn, is_draft, is_released, company_id, created_at')
+      .gte('created_at', fromDate + 'T00:00:00')
+      .lte('created_at', toDate + 'T23:59:59')
       .order('created_at', { ascending: false });
     if (rfqErr) throw rfqErr;
 
-    // Fetch all submissions
-    const { data: submissions, error: subErr } = await client
-      .from('rfq_submissions')
-      .select('id, rfq_id, contractor_name, contractor_email, status, created_at, quoted_price')
-      .order('created_at', { ascending: false });
-    if (subErr) throw subErr;
+    // Fetch ALL RFQ IDs (for submission lookup)
+    const { data: allRfqRows } = await client.from('rfqs').select('id');
+    const allRfqIds = (allRfqRows || []).map(r => r.id);
 
-    // Fetch supplier registrations
+    // Fetch submissions in date range
+    let submissions = [];
+    if (allRfqIds.length > 0) {
+      const { data: subs, error: subErr } = await client
+        .from('rfq_submissions')
+        .select('id, rfq_id, contractor_name, contractor_email, status, created_at, quoted_price')
+        .gte('created_at', fromDate + 'T00:00:00')
+        .lte('created_at', toDate + 'T23:59:59')
+        .order('created_at', { ascending: false });
+      if (subErr) throw subErr;
+      submissions = subs || [];
+    }
+
+    // Fetch supplier registrations in date range
     const { data: suppliers, error: supErr } = await client
       .from('applicant_registrations')
       .select('id, company_name, email, created_at')
+      .gte('created_at', fromDate + 'T00:00:00')
+      .lte('created_at', toDate + 'T23:59:59')
       .order('created_at', { ascending: false });
     if (supErr) throw supErr;
 
-    const allRFQs = rfqs || [];
-    const allSubs = submissions || [];
+    // Which sections are checked
+    const sec = {
+      summary: document.getElementById('srpt-sec-summary').checked,
+      register: document.getElementById('srpt-sec-register').checked,
+      statusChart: document.getElementById('srpt-sec-status-chart').checked,
+      appsPerRfq: document.getElementById('srpt-sec-apps-per-rfq').checked,
+      supplierResponse: document.getElementById('srpt-sec-supplier-response').checked,
+      submissionStatus: document.getElementById('srpt-sec-submission-status').checked,
+      questions: document.getElementById('srpt-sec-questions').checked,
+      companyPerf: document.getElementById('srpt-sec-company-perf').checked,
+      supplierReg: document.getElementById('srpt-sec-supplier-reg').checked
+    };
+
+    const allRfqs = rfqs || [];
+    const allSubs = submissions;
     const allSuppliers = suppliers || [];
     const allCompanies = companies || [];
+    const dateLabel = new Date(fromDate).toLocaleDateString('en-ZA') + ' — ' + new Date(toDate).toLocaleDateString('en-ZA');
 
-    // --- Summary Cards ---
-    const totalCompanies = allCompanies.length;
-    const totalRFQs = allRFQs.length;
-    const totalSubs = allSubs.length;
-    const totalSuppliers = allSuppliers.length;
-    const activeRFQs = allRFQs.filter(r => !r.is_withdrawn && !r.is_draft && r.is_released && new Date(r.deadline) >= new Date()).length;
+    // Build HTML report
+    let html = `<div style="text-align:center; margin-bottom:32px; border-bottom:3px solid #1B3A5C; padding-bottom:20px;">
+      <h1 style="margin:0 0 4px 0; color:#1B3A5C; font-size:24px;">RFQ Hub — Platform Report</h1>
+      <h2 style="margin:0 0 8px 0; color:#E67E22; font-size:18px;">Super Admin Overview</h2>
+      <p style="margin:0; color:#666; font-size:13px;">Period: ${dateLabel} &nbsp;|&nbsp; Generated: ${new Date().toLocaleDateString('en-ZA')}</p>
+    </div>`;
 
-    summaryEl.innerHTML = renderSummaryCard('Companies', totalCompanies, '#1B3A5C')
-      + renderSummaryCard('Total RFQs', totalRFQs, '#2980B9')
-      + renderSummaryCard('Active RFQs', activeRFQs, '#27AE60')
-      + renderSummaryCard('Total Submissions', totalSubs, '#E67E22')
-      + renderSummaryCard('Registered Suppliers', totalSuppliers, '#8E44AD');
+    // --- Executive Summary ---
+    if (sec.summary) {
+      const activeRfqs = allRfqs.filter(r => deriveRfqStatus(r).label === 'Active').length;
+      const closedRfqs = allRfqs.filter(r => deriveRfqStatus(r).label === 'Closed').length;
+      const uniqueSuppliers = new Set(allSubs.map(s => s.contractor_email)).size;
+      const approved = allSubs.filter(s => s.status === 'approved').length;
 
-    // --- Pipeline Chart ---
-    const statusCounts = {};
-    allSubs.forEach(s => {
-      statusCounts[s.status] = (statusCounts[s.status] || 0) + 1;
-    });
-    renderPipelineChart('super-reports-pipeline-chart', 'super-reports-pipeline-legend', statusCounts, totalSubs);
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Executive Summary</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:14px;">
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600; width:50%;">Total Companies</td><td style="padding:8px 12px;">${allCompanies.length}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Total RFQs Published</td><td style="padding:8px 12px;">${allRfqs.length}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Active RFQs</td><td style="padding:8px 12px; color:#27AE60; font-weight:600;">${activeRfqs}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Closed RFQs</td><td style="padding:8px 12px;">${closedRfqs}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Total Submissions</td><td style="padding:8px 12px; font-weight:600;">${allSubs.length}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Unique Suppliers</td><td style="padding:8px 12px;">${uniqueSuppliers}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Approved Submissions</td><td style="padding:8px 12px; color:#27AE60; font-weight:600;">${approved}</td></tr>
+        <tr><td style="padding:8px 12px; background:#f8f9fa; font-weight:600;">Registered Suppliers</td><td style="padding:8px 12px; color:#8E44AD; font-weight:600;">${allSuppliers.length}</td></tr>
+      </table>`;
+    }
 
-    // --- Monthly Submissions Chart ---
-    renderMonthlyChart('super-reports-monthly-chart', allSubs);
+    // --- RFQ Register ---
+    if (sec.register) {
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">RFQ Register</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+        <thead><tr style="background:#1B3A5C; color:white;">
+          <th style="padding:8px 10px; text-align:left;">RFQ Name</th>
+          <th style="padding:8px 10px; text-align:left;">Company</th>
+          <th style="padding:8px 10px; text-align:center;">Deadline</th>
+          <th style="padding:8px 10px; text-align:center;">Status</th>
+          <th style="padding:8px 10px; text-align:center;">Submissions</th>
+        </tr></thead><tbody>`;
+      if (allRfqs.length === 0) {
+        html += '<tr><td colspan="5" style="padding:16px; text-align:center; color:#999;">No RFQs in this period.</td></tr>';
+      } else {
+        const companyMap = {};
+        allCompanies.forEach(c => { companyMap[c.id] = c.name; });
+        allRfqs.forEach(r => {
+          const st = deriveRfqStatus(r);
+          const subCount = allSubs.filter(s => s.rfq_id === r.id).length;
+          html += `<tr style="border-bottom:1px solid #eee;">
+            <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(r.rfq_name || r.project_name || 'Untitled')}</td>
+            <td style="padding:8px 10px;">${escapeHtmlClient(companyMap[r.company_id] || '—')}</td>
+            <td style="padding:8px 10px; text-align:center;">${r.deadline ? new Date(r.deadline).toLocaleDateString('en-ZA') : '—'}</td>
+            <td style="padding:8px 10px; text-align:center;"><span style="color:${st.color}; font-weight:600;">${st.label}</span></td>
+            <td style="padding:8px 10px; text-align:center; font-weight:600;">${subCount}</td>
+          </tr>`;
+        });
+      }
+      html += '</tbody></table>';
+    }
 
-    // --- Company Performance Table ---
-    const rfqByCompany = {};
-    allRFQs.forEach(r => {
-      if (!rfqByCompany[r.company_id]) rfqByCompany[r.company_id] = [];
-      rfqByCompany[r.company_id].push(r);
-    });
+    // --- RFQ Status Chart ---
+    if (sec.statusChart) {
+      const statusGroups = { Active: 0, Closed: 0, Withdrawn: 0, Draft: 0 };
+      allRfqs.forEach(r => { const s = deriveRfqStatus(r).label; statusGroups[s] = (statusGroups[s] || 0) + 1; });
+      const statusColors = { Active: '#27AE60', Closed: '#E74C3C', Withdrawn: '#95A5A6', Draft: '#BDC3C7' };
+      const total = allRfqs.length || 1;
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">RFQ Status Chart</h3>
+      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
+      Object.entries(statusGroups).forEach(([label, count]) => {
+        if (count === 0) return;
+        const pct = ((count / total) * 100).toFixed(1);
+        html += `<div style="width:${pct}%; background:${statusColors[label]}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;">${count}</div>`;
+      });
+      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
+      Object.entries(statusGroups).forEach(([label, count]) => {
+        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${statusColors[label]}; vertical-align:middle; margin-right:4px;"></span>${label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
+      });
+      html += '</div>';
+    }
 
-    const rfqIdToCompany = {};
-    allRFQs.forEach(r => { rfqIdToCompany[r.id] = r.company_id; });
+    // --- Applications per RFQ ---
+    if (sec.appsPerRfq) {
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Applications per RFQ</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+        <thead><tr style="background:#1B3A5C; color:white;">
+          <th style="padding:8px 10px; text-align:left;">RFQ Name</th>
+          <th style="padding:8px 10px; text-align:center;">Total</th>
+          <th style="padding:8px 10px; text-align:center;">Approved</th>
+          <th style="padding:8px 10px; text-align:center;">Rejected</th>
+          <th style="padding:8px 10px; text-align:center;">Under Review</th>
+          <th style="padding:8px 10px; text-align:center;">Pending</th>
+        </tr></thead><tbody>`;
+      allRfqs.forEach(r => {
+        const rfqSubs = allSubs.filter(s => s.rfq_id === r.id);
+        html += `<tr style="border-bottom:1px solid #eee;">
+          <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(r.rfq_name || r.project_name || 'Untitled')}</td>
+          <td style="padding:8px 10px; text-align:center; font-weight:700;">${rfqSubs.length}</td>
+          <td style="padding:8px 10px; text-align:center; color:#27AE60; font-weight:600;">${rfqSubs.filter(s => s.status === 'approved').length}</td>
+          <td style="padding:8px 10px; text-align:center; color:#E74C3C; font-weight:600;">${rfqSubs.filter(s => s.status === 'rejected').length}</td>
+          <td style="padding:8px 10px; text-align:center; color:#F39C12;">${rfqSubs.filter(s => s.status === 'under_review').length}</td>
+          <td style="padding:8px 10px; text-align:center;">${rfqSubs.filter(s => s.status === 'submitted').length}</td>
+        </tr>`;
+      });
+      html += '</tbody></table>';
+    }
 
-    const subsByCompany = {};
-    allSubs.forEach(s => {
-      const cid = rfqIdToCompany[s.rfq_id];
-      if (!cid) return;
-      if (!subsByCompany[cid]) subsByCompany[cid] = [];
-      subsByCompany[cid].push(s);
-    });
+    // --- Supplier Response ---
+    if (sec.supplierResponse) {
+      const supplierMap = {};
+      allSubs.forEach(s => {
+        if (!supplierMap[s.contractor_email]) supplierMap[s.contractor_email] = { name: s.contractor_name, email: s.contractor_email, count: 0, approved: 0 };
+        supplierMap[s.contractor_email].count++;
+        if (s.status === 'approved') supplierMap[s.contractor_email].approved++;
+      });
+      const sortedSuppliers = Object.values(supplierMap).sort((a, b) => b.count - a.count);
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Supplier Response</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+        <thead><tr style="background:#1B3A5C; color:white;">
+          <th style="padding:8px 10px; text-align:left;">Supplier</th>
+          <th style="padding:8px 10px; text-align:left;">Email</th>
+          <th style="padding:8px 10px; text-align:center;">Submissions</th>
+          <th style="padding:8px 10px; text-align:center;">Approved</th>
+        </tr></thead><tbody>`;
+      if (sortedSuppliers.length === 0) {
+        html += '<tr><td colspan="4" style="padding:16px; text-align:center; color:#999;">No supplier responses in this period.</td></tr>';
+      } else {
+        sortedSuppliers.forEach(sup => {
+          html += `<tr style="border-bottom:1px solid #eee;">
+            <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(sup.name || '—')}</td>
+            <td style="padding:8px 10px;">${escapeHtmlClient(sup.email)}</td>
+            <td style="padding:8px 10px; text-align:center; font-weight:600;">${sup.count}</td>
+            <td style="padding:8px 10px; text-align:center; color:#27AE60; font-weight:600;">${sup.approved}</td>
+          </tr>`;
+        });
+      }
+      html += '</tbody></table>';
+    }
 
-    const companyTbody = document.querySelector('#super-reports-company-table tbody');
-    if (allCompanies.length > 0) {
-      companyTbody.innerHTML = allCompanies.map(c => {
+    // --- Submission Status ---
+    if (sec.submissionStatus) {
+      const statusCounts = {};
+      allSubs.forEach(s => { statusCounts[s.status] = (statusCounts[s.status] || 0) + 1; });
+      const orderedStatuses = ['submitted', 'under_review', 'info_requested', 'response_received', 'approved', 'rejected'];
+      const total = allSubs.length || 1;
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Submission Status</h3>
+      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
+      orderedStatuses.forEach(status => {
+        const count = statusCounts[status] || 0;
+        if (count === 0) return;
+        const pct = ((count / total) * 100).toFixed(1);
+        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
+        html += `<div style="width:${pct}%; background:${info.color}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;">${count}</div>`;
+      });
+      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
+      orderedStatuses.forEach(status => {
+        const count = statusCounts[status] || 0;
+        if (count === 0) return;
+        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
+        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${info.color}; vertical-align:middle; margin-right:4px;"></span>${info.label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
+      });
+      html += '</div>';
+    }
+
+    // --- Questions & Clarifications ---
+    if (sec.questions) {
+      const infoSubs = allSubs.filter(s => s.status === 'info_requested' || s.status === 'response_received');
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Questions &amp; Clarifications</h3>`;
+      if (infoSubs.length === 0) {
+        html += '<p style="color:#999; margin-bottom:24px;">No clarification requests in this period.</p>';
+      } else {
+        html += `<table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+          <thead><tr style="background:#1B3A5C; color:white;">
+            <th style="padding:8px 10px; text-align:left;">Supplier</th>
+            <th style="padding:8px 10px; text-align:left;">Email</th>
+            <th style="padding:8px 10px; text-align:center;">Status</th>
+            <th style="padding:8px 10px; text-align:center;">Date</th>
+          </tr></thead><tbody>`;
+        infoSubs.forEach(s => {
+          const statusLabel = s.status === 'info_requested' ? 'Info Requested' : 'Response Received';
+          const statusColor = s.status === 'info_requested' ? '#8E44AD' : '#1ABC9C';
+          html += `<tr style="border-bottom:1px solid #eee;">
+            <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(s.contractor_name || '—')}</td>
+            <td style="padding:8px 10px;">${escapeHtmlClient(s.contractor_email)}</td>
+            <td style="padding:8px 10px; text-align:center;"><span style="color:${statusColor}; font-weight:600;">${statusLabel}</span></td>
+            <td style="padding:8px 10px; text-align:center;">${new Date(s.created_at).toLocaleDateString('en-ZA')}</td>
+          </tr>`;
+        });
+        html += '</tbody></table>';
+      }
+    }
+
+    // --- Company Performance ---
+    if (sec.companyPerf) {
+      const rfqByCompany = {};
+      allRfqs.forEach(r => { if (!rfqByCompany[r.company_id]) rfqByCompany[r.company_id] = []; rfqByCompany[r.company_id].push(r); });
+      const rfqIdToCompany = {};
+      allRfqs.forEach(r => { rfqIdToCompany[r.id] = r.company_id; });
+      const subsByCompany = {};
+      allSubs.forEach(s => { const cid = rfqIdToCompany[s.rfq_id]; if (!cid) return; if (!subsByCompany[cid]) subsByCompany[cid] = []; subsByCompany[cid].push(s); });
+
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Company Performance</h3>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+        <thead><tr style="background:#1B3A5C; color:white;">
+          <th style="padding:8px 10px; text-align:left;">Company</th>
+          <th style="padding:8px 10px; text-align:center;">RFQs</th>
+          <th style="padding:8px 10px; text-align:center;">Submissions</th>
+          <th style="padding:8px 10px; text-align:center;">Approved</th>
+          <th style="padding:8px 10px; text-align:center;">Rejected</th>
+          <th style="padding:8px 10px; text-align:center;">Avg/RFQ</th>
+        </tr></thead><tbody>`;
+      allCompanies.forEach(c => {
         const cRfqs = rfqByCompany[c.id] || [];
         const cSubs = subsByCompany[c.id] || [];
         const approved = cSubs.filter(s => s.status === 'approved').length;
         const rejected = cSubs.filter(s => s.status === 'rejected').length;
         const avgPerRfq = cRfqs.length > 0 ? (cSubs.length / cRfqs.length).toFixed(1) : '0';
-        return `<tr style="border-bottom:1px solid var(--border);">
-          <td style="padding:10px 8px; font-weight:600;">${escapeHtmlClient(c.name)}</td>
-          <td style="padding:10px 8px; text-align:center;">${cRfqs.length}</td>
-          <td style="padding:10px 8px; text-align:center; font-weight:600;">${cSubs.length}</td>
-          <td style="padding:10px 8px; text-align:center; color:#27AE60; font-weight:600;">${approved}</td>
-          <td style="padding:10px 8px; text-align:center; color:#E74C3C; font-weight:600;">${rejected}</td>
-          <td style="padding:10px 8px; text-align:center;">${avgPerRfq}</td>
+        html += `<tr style="border-bottom:1px solid #eee;">
+          <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(c.name)}</td>
+          <td style="padding:8px 10px; text-align:center;">${cRfqs.length}</td>
+          <td style="padding:8px 10px; text-align:center; font-weight:600;">${cSubs.length}</td>
+          <td style="padding:8px 10px; text-align:center; color:#27AE60; font-weight:600;">${approved}</td>
+          <td style="padding:8px 10px; text-align:center; color:#E74C3C; font-weight:600;">${rejected}</td>
+          <td style="padding:8px 10px; text-align:center;">${avgPerRfq}</td>
         </tr>`;
-      }).join('');
-    } else {
-      companyTbody.innerHTML = '<tr><td colspan="6" style="padding:20px; text-align:center; color:var(--border);">No companies found.</td></tr>';
+      });
+      html += '</tbody></table>';
     }
 
-    // --- Supplier Registrations Chart ---
-    renderMonthlyChart('super-reports-registrations-chart', allSuppliers);
+    // --- Supplier Registrations ---
+    if (sec.supplierReg) {
+      html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Supplier Registrations</h3>`;
+      if (allSuppliers.length === 0) {
+        html += '<p style="color:#999; margin-bottom:24px;">No new supplier registrations in this period.</p>';
+      } else {
+        html += `<table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
+          <thead><tr style="background:#1B3A5C; color:white;">
+            <th style="padding:8px 10px; text-align:left;">Company / Name</th>
+            <th style="padding:8px 10px; text-align:left;">Email</th>
+            <th style="padding:8px 10px; text-align:center;">Registered</th>
+          </tr></thead><tbody>`;
+        allSuppliers.forEach(s => {
+          html += `<tr style="border-bottom:1px solid #eee;">
+            <td style="padding:8px 10px; font-weight:600;">${escapeHtmlClient(s.company_name || '—')}</td>
+            <td style="padding:8px 10px;">${escapeHtmlClient(s.email)}</td>
+            <td style="padding:8px 10px; text-align:center;">${new Date(s.created_at).toLocaleDateString('en-ZA')}</td>
+          </tr>`;
+        });
+        html += '</tbody></table>';
+      }
+    }
 
-    // Store for CSV download
-    window._superReportRFQs = allRFQs;
-    window._superReportSubs = allSubs;
-    window._superReportSuppliers = allSuppliers;
-    window._superReportCompanies = allCompanies;
+    contentEl.innerHTML = html;
+    outputEl.style.display = 'block';
+
+    // Store for download
+    window._superReportData = { html, dateLabel };
 
   } catch (err) {
-    console.error('Error loading super admin reports:', err);
-    summaryEl.innerHTML = '<p style="color:#E74C3C;">Failed to load platform reports. Please try again.</p>';
+    console.error('Error generating super admin report:', err);
+    showToast('Failed to generate report: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Generate Report';
   }
 }
 
-function downloadSuperReportCSV(type) {
-  if (type === 'submissions' && window._superReportSubs) {
-    const rows = [['RFQ ID', 'Contractor Name', 'Contractor Email', 'Status', 'Quoted Price', 'Submitted']];
-    window._superReportSubs.forEach(s => {
-      rows.push([s.rfq_id, s.contractor_name, s.contractor_email, s.status, s.quoted_price || '', s.created_at]);
-    });
-    triggerCSVDownload(rows, 'platform_submissions_report.csv');
-  } else if (type === 'rfqs' && window._superReportRFQs) {
-    const rows = [['RFQ Name', 'Company ID', 'Deadline', 'Created', 'Withdrawn', 'Draft', 'Released']];
-    window._superReportRFQs.forEach(r => {
-      rows.push([r.rfq_name || r.project_name, r.company_id, r.deadline, r.created_at, r.is_withdrawn ? 'Yes' : 'No', r.is_draft ? 'Yes' : 'No', r.is_released ? 'Yes' : 'No']);
-    });
-    triggerCSVDownload(rows, 'platform_rfqs_report.csv');
-  } else if (type === 'suppliers' && window._superReportSuppliers) {
-    const rows = [['Company Name', 'Email', 'Registered']];
-    window._superReportSuppliers.forEach(s => {
-      rows.push([s.company_name, s.email, s.created_at]);
-    });
-    triggerCSVDownload(rows, 'platform_suppliers_report.csv');
-  }
+// --- PDF Download (Super Admin) ---
+function downloadSuperReportPDF() {
+  const d = window._superReportData;
+  if (!d) return;
+  buildReportPDF(d.html, 'RFQ Hub — Platform Report', 'RFQ Hub', d.dateLabel);
+}
+
+// --- Word Download (Super Admin) ---
+function downloadSuperReportWord() {
+  const d = window._superReportData;
+  if (!d) return;
+  buildReportWordDoc(d.html, 'RFQ_Hub_Platform_Report');
 }
 
 // ===== SETTINGS =====
