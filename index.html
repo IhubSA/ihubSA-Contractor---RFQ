@@ -735,6 +735,7 @@
             <button id="super-applicants-tab-btn" class="sidebar-tab-btn super-tab-btn" onclick="switchSuperAdminTab('super-applicants', this)">Supplier Database</button>
             <button id="super-manage-admins-tab-btn" class="sidebar-tab-btn super-tab-btn" style="display:none;" onclick="switchSuperAdminTab('super-manage-admins', this)">Manage Admins</button>
             <button class="sidebar-tab-btn super-tab-btn" onclick="switchSuperAdminTab('super-password', this)">Change Password</button>
+            <button id="super-reports-tab-btn" class="sidebar-tab-btn super-tab-btn" onclick="switchSuperAdminTab('super-reports', this)">Reports</button>
           </div>
 
           <div class="admin-content">
@@ -1000,6 +1001,66 @@
                 <button type="submit" class="btn gold" style="padding:10px 24px;">Update Password</button>
               </div>
             </form>
+          </div>
+        </div>
+
+        <!-- SUPER ADMIN REPORTS TAB -->
+        <div id="super-reports-tab" class="super-tab" style="display:none;">
+          <!-- Platform-wide Summary Cards -->
+          <div id="super-reports-summary" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:16px; margin-bottom:24px;"></div>
+
+          <!-- Submission Pipeline -->
+          <div class="card" style="margin-bottom:24px;">
+            <h2 style="margin-top:0;">Platform Submission Pipeline</h2>
+            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">All submissions across every company, by current status.</p>
+            <div id="super-reports-pipeline-chart" style="margin-bottom:16px;"></div>
+            <div id="super-reports-pipeline-legend" style="display:flex; flex-wrap:wrap; gap:12px; font-size:13px; color:var(--ink);"></div>
+          </div>
+
+          <!-- Submissions Over Time -->
+          <div class="card" style="margin-bottom:24px;">
+            <h2 style="margin-top:0;">Submissions Over Time</h2>
+            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Monthly submission volume across the platform.</p>
+            <div id="super-reports-monthly-chart" style="min-height:200px;"></div>
+          </div>
+
+          <!-- Per-Company Breakdown -->
+          <div class="card" style="margin-bottom:24px;">
+            <h2 style="margin-top:0;">Company Performance</h2>
+            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">RFQ and submission counts by company.</p>
+            <div style="overflow-x:auto;">
+              <table id="super-reports-company-table" style="width:100%; border-collapse:collapse; font-size:14px;">
+                <thead>
+                  <tr style="text-align:left; border-bottom:2px solid var(--border);">
+                    <th style="padding:10px 8px;">Company</th>
+                    <th style="padding:10px 8px; text-align:center;">RFQs</th>
+                    <th style="padding:10px 8px; text-align:center;">Submissions</th>
+                    <th style="padding:10px 8px; text-align:center;">Approved</th>
+                    <th style="padding:10px 8px; text-align:center;">Rejected</th>
+                    <th style="padding:10px 8px; text-align:center;">Avg per RFQ</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Supplier Registration Growth -->
+          <div class="card" style="margin-bottom:24px;">
+            <h2 style="margin-top:0;">Supplier Registrations</h2>
+            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Monthly new supplier registrations.</p>
+            <div id="super-reports-registrations-chart" style="min-height:200px;"></div>
+          </div>
+
+          <!-- Download Section -->
+          <div class="card">
+            <h2 style="margin-top:0;">Download Platform Reports</h2>
+            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Export platform-wide data as CSV files.</p>
+            <div style="display:flex; flex-wrap:wrap; gap:12px;">
+              <button onclick="downloadSuperReportCSV('submissions')" class="btn gold" style="padding:10px 20px;">All Submissions CSV</button>
+              <button onclick="downloadSuperReportCSV('rfqs')" class="btn secondary" style="padding:10px 20px;">All RFQs CSV</button>
+              <button onclick="downloadSuperReportCSV('suppliers')" class="btn secondary" style="padding:10px 20px;">All Suppliers CSV</button>
+            </div>
           </div>
         </div>
           </div>
