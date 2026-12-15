@@ -658,53 +658,47 @@
 
         <!-- REPORTS TAB -->
         <div id="reports-tab" class="admin-tab" style="display:none;">
-          <!-- Dashboard Summary Cards -->
-          <div id="reports-summary-cards" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:16px; margin-bottom:24px;"></div>
+          <h2 style="margin-top:0; margin-bottom:4px;">Generate Report</h2>
+          <p style="color:var(--border); font-size:14px; margin-bottom:24px;">Select a date range and the sections you want, then generate a branded report of your RFQs, submissions and subscription you can download as PDF or Word.</p>
 
-          <!-- Submission Pipeline Chart -->
-          <div class="card" style="margin-bottom:24px;">
-            <h2 style="margin-top:0;">Submission Pipeline</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Breakdown of all submissions by current status.</p>
-            <div id="reports-pipeline-chart" style="margin-bottom:16px;"></div>
-            <div id="reports-pipeline-legend" style="display:flex; flex-wrap:wrap; gap:12px; font-size:13px; color:var(--ink);"></div>
-          </div>
-
-          <!-- Submissions Over Time -->
-          <div class="card" style="margin-bottom:24px;">
-            <h2 style="margin-top:0;">Submissions Over Time</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Monthly submission volume.</p>
-            <div id="reports-monthly-chart" style="min-height:200px;"></div>
-          </div>
-
-          <!-- RFQ Performance Table -->
-          <div class="card" style="margin-bottom:24px;">
-            <h2 style="margin-top:0;">RFQ Performance</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Response rates and status for each of your RFQs.</p>
-            <div style="overflow-x:auto;">
-              <table id="reports-rfq-table" style="width:100%; border-collapse:collapse; font-size:14px;">
-                <thead>
-                  <tr style="text-align:left; border-bottom:2px solid var(--border);">
-                    <th style="padding:10px 8px;">RFQ Name</th>
-                    <th style="padding:10px 8px;">Deadline</th>
-                    <th style="padding:10px 8px;">Status</th>
-                    <th style="padding:10px 8px; text-align:center;">Submissions</th>
-                    <th style="padding:10px 8px; text-align:center;">Approved</th>
-                    <th style="padding:10px 8px; text-align:center;">Rejected</th>
-                  </tr>
-                </thead>
-                <tbody></tbody>
-              </table>
+          <!-- Date Range -->
+          <div style="display:flex; flex-wrap:wrap; align-items:flex-end; gap:16px; margin-bottom:20px;">
+            <div>
+              <label style="font-weight:bold; font-size:13px; display:block; margin-bottom:4px;">From</label>
+              <input type="date" id="report-date-from" style="padding:10px 14px; border:1px solid var(--border); border-radius:4px; font-size:14px;">
             </div>
+            <div>
+              <label style="font-weight:bold; font-size:13px; display:block; margin-bottom:4px;">To</label>
+              <input type="date" id="report-date-to" style="padding:10px 14px; border:1px solid var(--border); border-radius:4px; font-size:14px;">
+            </div>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('week','report')">This Week</button>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('month','report')">This Month</button>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('quarter','report')">This Quarter</button>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('year','report')">This Year</button>
           </div>
 
-          <!-- Download Section -->
-          <div class="card">
-            <h2 style="margin-top:0;">Download Reports</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Export your data as CSV files.</p>
-            <div style="display:flex; flex-wrap:wrap; gap:12px;">
-              <button onclick="downloadReportCSV('submissions')" class="btn gold" style="padding:10px 20px;">Download Submissions CSV</button>
-              <button onclick="downloadReportCSV('rfqs')" class="btn secondary" style="padding:10px 20px;">Download RFQs CSV</button>
+          <!-- Section Checkboxes -->
+          <p style="font-weight:bold; font-size:14px; margin-bottom:10px;">Include in Report:</p>
+          <div style="display:flex; flex-wrap:wrap; gap:16px 28px; margin-bottom:24px;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="rpt-sec-summary" checked> Executive Summary</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="rpt-sec-register" checked> RFQ Register</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="rpt-sec-status-chart" checked> RFQ Status Chart</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="rpt-sec-apps-per-rfq" checked> Applications per RFQ</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="rpt-sec-supplier-response" checked> Supplier Response</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="rpt-sec-submission-status" checked> Submission Status</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="rpt-sec-questions" checked> Questions &amp; Clarifications</label>
+          </div>
+
+          <!-- Generate Button -->
+          <button type="button" class="btn gold" style="padding:12px 28px; font-size:16px; margin-bottom:24px;" onclick="generateAdminReport()" id="admin-generate-report-btn">Generate Report</button>
+
+          <!-- Report Output Area -->
+          <div id="admin-report-output" style="display:none;">
+            <div style="display:flex; flex-wrap:wrap; gap:12px; margin-bottom:20px;">
+              <button type="button" class="btn gold" style="padding:10px 20px;" onclick="downloadAdminReportPDF()">Download PDF</button>
+              <button type="button" class="btn secondary" style="padding:10px 20px;" onclick="downloadAdminReportWord()">Download Word</button>
             </div>
+            <div id="admin-report-content" style="background:#fff; border:1px solid var(--border); border-radius:8px; padding:32px; font-size:14px; line-height:1.6;"></div>
           </div>
         </div>
           </div>
@@ -1006,61 +1000,49 @@
 
         <!-- SUPER ADMIN REPORTS TAB -->
         <div id="super-reports-tab" class="super-tab" style="display:none;">
-          <!-- Platform-wide Summary Cards -->
-          <div id="super-reports-summary" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:16px; margin-bottom:24px;"></div>
+          <h2 style="margin-top:0; margin-bottom:4px;">Generate Platform Report</h2>
+          <p style="color:var(--border); font-size:14px; margin-bottom:24px;">Select a date range and the sections you want, then generate a branded platform-wide report you can download as PDF or Word.</p>
 
-          <!-- Submission Pipeline -->
-          <div class="card" style="margin-bottom:24px;">
-            <h2 style="margin-top:0;">Platform Submission Pipeline</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">All submissions across every company, by current status.</p>
-            <div id="super-reports-pipeline-chart" style="margin-bottom:16px;"></div>
-            <div id="super-reports-pipeline-legend" style="display:flex; flex-wrap:wrap; gap:12px; font-size:13px; color:var(--ink);"></div>
-          </div>
-
-          <!-- Submissions Over Time -->
-          <div class="card" style="margin-bottom:24px;">
-            <h2 style="margin-top:0;">Submissions Over Time</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Monthly submission volume across the platform.</p>
-            <div id="super-reports-monthly-chart" style="min-height:200px;"></div>
-          </div>
-
-          <!-- Per-Company Breakdown -->
-          <div class="card" style="margin-bottom:24px;">
-            <h2 style="margin-top:0;">Company Performance</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">RFQ and submission counts by company.</p>
-            <div style="overflow-x:auto;">
-              <table id="super-reports-company-table" style="width:100%; border-collapse:collapse; font-size:14px;">
-                <thead>
-                  <tr style="text-align:left; border-bottom:2px solid var(--border);">
-                    <th style="padding:10px 8px;">Company</th>
-                    <th style="padding:10px 8px; text-align:center;">RFQs</th>
-                    <th style="padding:10px 8px; text-align:center;">Submissions</th>
-                    <th style="padding:10px 8px; text-align:center;">Approved</th>
-                    <th style="padding:10px 8px; text-align:center;">Rejected</th>
-                    <th style="padding:10px 8px; text-align:center;">Avg per RFQ</th>
-                  </tr>
-                </thead>
-                <tbody></tbody>
-              </table>
+          <!-- Date Range -->
+          <div style="display:flex; flex-wrap:wrap; align-items:flex-end; gap:16px; margin-bottom:20px;">
+            <div>
+              <label style="font-weight:bold; font-size:13px; display:block; margin-bottom:4px;">From</label>
+              <input type="date" id="super-report-date-from" style="padding:10px 14px; border:1px solid var(--border); border-radius:4px; font-size:14px;">
             </div>
-          </div>
-
-          <!-- Supplier Registration Growth -->
-          <div class="card" style="margin-bottom:24px;">
-            <h2 style="margin-top:0;">Supplier Registrations</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Monthly new supplier registrations.</p>
-            <div id="super-reports-registrations-chart" style="min-height:200px;"></div>
-          </div>
-
-          <!-- Download Section -->
-          <div class="card">
-            <h2 style="margin-top:0;">Download Platform Reports</h2>
-            <p style="color:var(--border); font-size:14px; margin-bottom:16px;">Export platform-wide data as CSV files.</p>
-            <div style="display:flex; flex-wrap:wrap; gap:12px;">
-              <button onclick="downloadSuperReportCSV('submissions')" class="btn gold" style="padding:10px 20px;">All Submissions CSV</button>
-              <button onclick="downloadSuperReportCSV('rfqs')" class="btn secondary" style="padding:10px 20px;">All RFQs CSV</button>
-              <button onclick="downloadSuperReportCSV('suppliers')" class="btn secondary" style="padding:10px 20px;">All Suppliers CSV</button>
+            <div>
+              <label style="font-weight:bold; font-size:13px; display:block; margin-bottom:4px;">To</label>
+              <input type="date" id="super-report-date-to" style="padding:10px 14px; border:1px solid var(--border); border-radius:4px; font-size:14px;">
             </div>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('week','super-report')">This Week</button>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('month','super-report')">This Month</button>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('quarter','super-report')">This Quarter</button>
+            <button type="button" class="btn secondary" style="padding:10px 16px;" onclick="setReportDateRange('year','super-report')">This Year</button>
+          </div>
+
+          <!-- Section Checkboxes -->
+          <p style="font-weight:bold; font-size:14px; margin-bottom:10px;">Include in Report:</p>
+          <div style="display:flex; flex-wrap:wrap; gap:16px 28px; margin-bottom:24px;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-summary" checked> Executive Summary</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-register" checked> RFQ Register</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-status-chart" checked> RFQ Status Chart</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-apps-per-rfq" checked> Applications per RFQ</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-supplier-response" checked> Supplier Response</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-submission-status" checked> Submission Status</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-questions" checked> Questions &amp; Clarifications</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-company-perf" checked> Company Performance</label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer;"><input type="checkbox" id="srpt-sec-supplier-reg" checked> Supplier Registrations</label>
+          </div>
+
+          <!-- Generate Button -->
+          <button type="button" class="btn gold" style="padding:12px 28px; font-size:16px; margin-bottom:24px;" onclick="generateSuperAdminReport()" id="super-generate-report-btn">Generate Report</button>
+
+          <!-- Report Output Area -->
+          <div id="super-report-output" style="display:none;">
+            <div style="display:flex; flex-wrap:wrap; gap:12px; margin-bottom:20px;">
+              <button type="button" class="btn gold" style="padding:10px 20px;" onclick="downloadSuperReportPDF()">Download PDF</button>
+              <button type="button" class="btn secondary" style="padding:10px 20px;" onclick="downloadSuperReportWord()">Download Word</button>
+            </div>
+            <div id="super-report-content" style="background:#fff; border:1px solid var(--border); border-radius:8px; padding:32px; font-size:14px; line-height:1.6;"></div>
           </div>
         </div>
           </div>
@@ -2018,6 +2000,10 @@
 
   <!-- JSZip: bulk-downloads multiple submission documents as a single ZIP -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+
+  <!-- jsPDF + AutoTable: branded report PDF generation -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.1/jspdf.plugin.autotable.min.js"></script>
 
   <!-- Application Scripts -->
   <script src="app.js"></script>
