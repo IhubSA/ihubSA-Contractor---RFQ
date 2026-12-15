@@ -3788,6 +3788,73 @@ function initReportDates(prefix) {
   if (!fromEl.value) setReportDateRange('month', prefix);
 }
 
+// --- SVG Chart Helpers ---
+function buildDonutChartSVG(segments, size) {
+  const total = segments.reduce((s, seg) => s + seg.value, 0);
+  if (total === 0) return '<p style="color:#999; text-align:center;">No data available</p>';
+  const cx = size / 2, cy = size / 2, outerR = size / 2 - 8, innerR = outerR * 0.55;
+  let startAngle = -Math.PI / 2;
+  let paths = '';
+  const activeSegs = segments.filter(s => s.value > 0);
+  if (activeSegs.length === 1) {
+    paths += '<circle cx="' + cx + '" cy="' + cy + '" r="' + outerR + '" fill="' + activeSegs[0].color + '" />';
+    paths += '<circle cx="' + cx + '" cy="' + cy + '" r="' + innerR + '" fill="white" />';
+  } else {
+    activeSegs.forEach(function(seg) {
+      var sliceAngle = (seg.value / total) * 2 * Math.PI;
+      var endAngle = startAngle + sliceAngle;
+      var la = sliceAngle > Math.PI ? 1 : 0;
+      var ox1 = cx + outerR * Math.cos(startAngle), oy1 = cy + outerR * Math.sin(startAngle);
+      var ox2 = cx + outerR * Math.cos(endAngle), oy2 = cy + outerR * Math.sin(endAngle);
+      var ix1 = cx + innerR * Math.cos(endAngle), iy1 = cy + innerR * Math.sin(endAngle);
+      var ix2 = cx + innerR * Math.cos(startAngle), iy2 = cy + innerR * Math.sin(startAngle);
+      paths += '<path d="M' + ox1 + ',' + oy1 + ' A' + outerR + ',' + outerR + ' 0 ' + la + ',1 ' + ox2 + ',' + oy2 + ' L' + ix1 + ',' + iy1 + ' A' + innerR + ',' + innerR + ' 0 ' + la + ',0 ' + ix2 + ',' + iy2 + ' Z" fill="' + seg.color + '" />';
+      startAngle = endAngle;
+    });
+  }
+  // Center text
+  paths += '<text x="' + cx + '" y="' + (cy - 6) + '" text-anchor="middle" font-size="22" font-weight="700" fill="#1B3A5C">' + total + '</text>';
+  paths += '<text x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle" font-size="11" fill="#888">Total</text>';
+  return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '">' + paths + '</svg>';
+}
+
+function buildBarChartSVG(items, width, height) {
+  if (!items || items.length === 0) return '<p style="color:#999;">No data</p>';
+  var maxVal = Math.max.apply(null, items.map(function(i) { return i.value; }));
+  if (maxVal === 0) maxVal = 1;
+  var leftPad = 10, topPad = 16, bottomPad = 50;
+  var chartH = height - topPad - bottomPad;
+  var gap = 6;
+  var barW = Math.min(48, Math.max(20, (width - leftPad - 20) / items.length - gap));
+  var bars = '';
+  // Grid lines
+  for (var g = 0; g <= 4; g++) {
+    var gy = topPad + chartH - (g / 4) * chartH;
+    bars += '<line x1="' + leftPad + '" y1="' + gy + '" x2="' + (width - 10) + '" y2="' + gy + '" stroke="#eee" stroke-width="1" />';
+  }
+  items.forEach(function(item, i) {
+    var barH = Math.max(2, (item.value / maxVal) * chartH);
+    var x = leftPad + 10 + i * (barW + gap);
+    var y = topPad + chartH - barH;
+    bars += '<rect x="' + x + '" y="' + y + '" width="' + barW + '" height="' + barH + '" fill="' + (item.color || '#2980B9') + '" rx="3" />';
+    bars += '<text x="' + (x + barW / 2) + '" y="' + (y - 4) + '" text-anchor="middle" font-size="11" font-weight="600" fill="#333">' + item.value + '</text>';
+    // Label (truncated)
+    var lbl = item.label.length > 12 ? item.label.substring(0, 11) + '…' : item.label;
+    bars += '<text x="' + (x + barW / 2) + '" y="' + (topPad + chartH + 14) + '" text-anchor="middle" font-size="9" fill="#666" transform="rotate(35,' + (x + barW / 2) + ',' + (topPad + chartH + 14) + ')">' + lbl + '</text>';
+  });
+  return '<svg width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' + bars + '</svg>';
+}
+
+function buildChartLegend(segments) {
+  var html = '<div style="display:flex; flex-wrap:wrap; gap:12px; margin-top:8px; font-size:13px;">';
+  segments.forEach(function(seg) {
+    if (seg.value === 0) return;
+    html += '<span style="display:flex; align-items:center; gap:5px;"><span style="display:inline-block; width:12px; height:12px; border-radius:3px; background:' + seg.color + ';"></span>' + seg.label + ': <strong>' + seg.value + '</strong></span>';
+  });
+  html += '</div>';
+  return html;
+}
+
 // --- RFQ Status Derivation ---
 function deriveRfqStatus(rfq) {
   if (rfq.is_withdrawn) return { label: 'Withdrawn', color: '#95A5A6' };
@@ -3917,24 +3984,24 @@ async function generateAdminReport() {
       const statusGroups = { Active: 0, Closed: 0, Withdrawn: 0, Draft: 0 };
       allRfqs.forEach(r => { const s = deriveRfqStatus(r).label; statusGroups[s] = (statusGroups[s] || 0) + 1; });
       const statusColors = { Active: '#27AE60', Closed: '#E74C3C', Withdrawn: '#95A5A6', Draft: '#BDC3C7' };
-      const total = allRfqs.length || 1;
+      const chartSegs = Object.entries(statusGroups).map(([label, value]) => ({ label, value, color: statusColors[label] }));
       html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">RFQ Status Chart</h3>
-      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
-      Object.entries(statusGroups).forEach(([label, count]) => {
-        if (count === 0) return;
-        const pct = ((count / total) * 100).toFixed(1);
-        html += `<div style="width:${pct}%; background:${statusColors[label]}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;" title="${label}: ${count}">${count}</div>`;
-      });
-      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
-      Object.entries(statusGroups).forEach(([label, count]) => {
-        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${statusColors[label]}; vertical-align:middle; margin-right:4px;"></span>${label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
-      });
-      html += '</div>';
+      <div style="display:flex; align-items:center; gap:32px; margin-bottom:24px; flex-wrap:wrap;">
+        <div>${buildDonutChartSVG(chartSegs, 180)}</div>
+        <div>${buildChartLegend(chartSegs)}</div>
+      </div>`;
     }
 
     // --- Applications per RFQ ---
     if (sec.appsPerRfq) {
+      const barItems = allRfqs.map(r => ({
+        label: (r.rfq_name || r.project_name || 'Untitled').substring(0, 20),
+        value: submissions.filter(s => s.rfq_id === r.id).length,
+        color: '#2980B9'
+      }));
+      const barW = Math.max(400, Math.min(700, barItems.length * 56 + 40));
       html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Applications per RFQ</h3>
+      <div style="margin-bottom:16px; overflow-x:auto;">${buildBarChartSVG(barItems, barW, 220)}</div>
       <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
         <thead><tr style="background:#1B3A5C; color:white;">
           <th style="padding:8px 10px; text-align:left;">RFQ Name</th>
@@ -3995,24 +4062,15 @@ async function generateAdminReport() {
       const statusCounts = {};
       submissions.forEach(s => { statusCounts[s.status] = (statusCounts[s.status] || 0) + 1; });
       const orderedStatuses = ['submitted', 'under_review', 'info_requested', 'response_received', 'approved', 'rejected'];
-      const total = submissions.length || 1;
+      const subSegs = orderedStatuses.map(status => {
+        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
+        return { label: info.label, value: statusCounts[status] || 0, color: info.color };
+      });
       html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Submission Status</h3>
-      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
-      orderedStatuses.forEach(status => {
-        const count = statusCounts[status] || 0;
-        if (count === 0) return;
-        const pct = ((count / total) * 100).toFixed(1);
-        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
-        html += `<div style="width:${pct}%; background:${info.color}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;">${count}</div>`;
-      });
-      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
-      orderedStatuses.forEach(status => {
-        const count = statusCounts[status] || 0;
-        if (count === 0) return;
-        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
-        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${info.color}; vertical-align:middle; margin-right:4px;"></span>${info.label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
-      });
-      html += '</div>';
+      <div style="display:flex; align-items:center; gap:32px; margin-bottom:24px; flex-wrap:wrap;">
+        <div>${buildDonutChartSVG(subSegs, 180)}</div>
+        <div>${buildChartLegend(subSegs)}</div>
+      </div>`;
     }
 
     // --- Questions & Clarifications ---
@@ -4911,24 +4969,24 @@ async function generateSuperAdminReport() {
       const statusGroups = { Active: 0, Closed: 0, Withdrawn: 0, Draft: 0 };
       allRfqs.forEach(r => { const s = deriveRfqStatus(r).label; statusGroups[s] = (statusGroups[s] || 0) + 1; });
       const statusColors = { Active: '#27AE60', Closed: '#E74C3C', Withdrawn: '#95A5A6', Draft: '#BDC3C7' };
-      const total = allRfqs.length || 1;
+      const chartSegs = Object.entries(statusGroups).map(([label, value]) => ({ label, value, color: statusColors[label] }));
       html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">RFQ Status Chart</h3>
-      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
-      Object.entries(statusGroups).forEach(([label, count]) => {
-        if (count === 0) return;
-        const pct = ((count / total) * 100).toFixed(1);
-        html += `<div style="width:${pct}%; background:${statusColors[label]}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;">${count}</div>`;
-      });
-      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
-      Object.entries(statusGroups).forEach(([label, count]) => {
-        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${statusColors[label]}; vertical-align:middle; margin-right:4px;"></span>${label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
-      });
-      html += '</div>';
+      <div style="display:flex; align-items:center; gap:32px; margin-bottom:24px; flex-wrap:wrap;">
+        <div>${buildDonutChartSVG(chartSegs, 180)}</div>
+        <div>${buildChartLegend(chartSegs)}</div>
+      </div>`;
     }
 
     // --- Applications per RFQ ---
     if (sec.appsPerRfq) {
+      const barItems = allRfqs.map(r => ({
+        label: (r.rfq_name || r.project_name || 'Untitled').substring(0, 20),
+        value: allSubs.filter(s => s.rfq_id === r.id).length,
+        color: '#2980B9'
+      }));
+      const barW = Math.max(400, Math.min(700, barItems.length * 56 + 40));
       html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Applications per RFQ</h3>
+      <div style="margin-bottom:16px; overflow-x:auto;">${buildBarChartSVG(barItems, barW, 220)}</div>
       <table style="width:100%; border-collapse:collapse; margin-bottom:24px; font-size:13px;">
         <thead><tr style="background:#1B3A5C; color:white;">
           <th style="padding:8px 10px; text-align:left;">RFQ Name</th>
@@ -4989,24 +5047,15 @@ async function generateSuperAdminReport() {
       const statusCounts = {};
       allSubs.forEach(s => { statusCounts[s.status] = (statusCounts[s.status] || 0) + 1; });
       const orderedStatuses = ['submitted', 'under_review', 'info_requested', 'response_received', 'approved', 'rejected'];
-      const total = allSubs.length || 1;
+      const subSegs = orderedStatuses.map(status => {
+        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
+        return { label: info.label, value: statusCounts[status] || 0, color: info.color };
+      });
       html += `<h3 style="color:#1B3A5C; border-bottom:1px solid #ddd; padding-bottom:6px;">Submission Status</h3>
-      <div style="display:flex; border-radius:8px; overflow:hidden; height:32px; margin-bottom:8px;">`;
-      orderedStatuses.forEach(status => {
-        const count = statusCounts[status] || 0;
-        if (count === 0) return;
-        const pct = ((count / total) * 100).toFixed(1);
-        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
-        html += `<div style="width:${pct}%; background:${info.color}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:24px;">${count}</div>`;
-      });
-      html += `</div><div style="display:flex; flex-wrap:wrap; gap:16px; margin-bottom:24px; font-size:13px;">`;
-      orderedStatuses.forEach(status => {
-        const count = statusCounts[status] || 0;
-        if (count === 0) return;
-        const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
-        html += `<span><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${info.color}; vertical-align:middle; margin-right:4px;"></span>${info.label}: ${count} (${((count / total) * 100).toFixed(0)}%)</span>`;
-      });
-      html += '</div>';
+      <div style="display:flex; align-items:center; gap:32px; margin-bottom:24px; flex-wrap:wrap;">
+        <div>${buildDonutChartSVG(subSegs, 180)}</div>
+        <div>${buildChartLegend(subSegs)}</div>
+      </div>`;
     }
 
     // --- Questions & Clarifications ---
