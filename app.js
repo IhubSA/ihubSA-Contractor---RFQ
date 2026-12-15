@@ -580,7 +580,7 @@ function setupWhatsappFabSync() {
 }
 
 function hideAllPublicSections() {
-  ['rfq-portal', 'no-rfq-message', 'landing-section', 'login-section', 'forgot-password-section', 'set-password-section'].forEach(id => {
+  ['rfq-portal', 'no-rfq-message', 'landing-section', 'login-section', 'forgot-password-section', 'set-password-section', 'supplier-reports-view'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = 'none';
   });
@@ -603,6 +603,10 @@ function setHeaderActions(mode) {
   } else if (mode === 'contractor') {
     el.innerHTML = `
       <button onclick="showLoginForm()" class="btn header-signin" type="button">Sign In</button>
+    `;
+  } else if (mode === 'supplier-loggedIn') {
+    el.innerHTML = `
+      <button onclick="openSupplierReports()" class="btn header-signin" type="button" style="background:var(--accent); color:var(--primary-dark);">My Reports</button>
     `;
   } else {
     el.innerHTML = '';
@@ -1424,6 +1428,8 @@ async function handleGateRegisterSubmit(e) {
 
 function proceedPastGate() {
   closeModal('applicant-gate-modal');
+  // Show "My Reports" button now that the supplier is authenticated
+  setHeaderActions('supplier-loggedIn');
   const rfqId = pendingGateRfqId;
   pendingGateRfqId = null;
   if (!rfqId) {
@@ -3717,6 +3723,8 @@ function showAdminView() {
   document.getElementById('submissions-tab').style.display = 'none';
   document.getElementById('team-tab').style.display = 'none';
   document.getElementById('settings-tab').style.display = 'none';
+  const reportsTabEl = document.getElementById('reports-tab');
+  if (reportsTabEl) reportsTabEl.style.display = 'none';
 
   document.querySelectorAll('.company-tab-btn').forEach((btn, idx) => {
     btn.classList.toggle('active', idx === 0);
@@ -3738,7 +3746,296 @@ function switchAdminTab(tabName, button) {
     loadTeamMembers();
   } else if (tabName === 'settings') {
     loadSettingsTab();
+  } else if (tabName === 'reports') {
+    loadAdminReports();
   }
+}
+
+// ===== COMPANY ADMIN — REPORTS TAB =====
+
+const PIPELINE_COLORS = {
+  submitted: { color: '#2980B9', label: 'Submitted' },
+  under_review: { color: '#F39C12', label: 'Under Review' },
+  approved: { color: '#27AE60', label: 'Approved' },
+  rejected: { color: '#E74C3C', label: 'Rejected' },
+  info_requested: { color: '#8E44AD', label: 'Info Requested' },
+  response_received: { color: '#1ABC9C', label: 'Response Received' }
+};
+
+async function loadAdminReports() {
+  const companyId = currentCompany ? currentCompany.id : null;
+  if (!companyId) return;
+
+  // Show loading state
+  const summaryEl = document.getElementById('reports-summary-cards');
+  summaryEl.innerHTML = '<p style="color:var(--border); font-size:14px;">Loading reports...</p>';
+
+  try {
+    // Fetch RFQs for this company
+    const { data: rfqs, error: rfqErr } = await client
+      .from('rfqs')
+      .select('id, rfq_name, project_name, deadline, is_withdrawn, is_draft, is_released, released_at, created_at')
+      .eq('company_id', companyId)
+      .order('created_at', { ascending: false });
+    if (rfqErr) throw rfqErr;
+
+    // Fetch all submissions for this company's RFQs
+    const rfqIds = (rfqs || []).map(r => r.id);
+    let submissions = [];
+    if (rfqIds.length > 0) {
+      const { data: subs, error: subErr } = await client
+        .from('rfq_submissions')
+        .select('id, rfq_id, contractor_name, contractor_email, status, created_at, quoted_price')
+        .in('rfq_id', rfqIds)
+        .order('created_at', { ascending: false });
+      if (subErr) throw subErr;
+      submissions = subs || [];
+    }
+
+    // --- Summary Cards ---
+    const totalRFQs = (rfqs || []).length;
+    const activeRFQs = (rfqs || []).filter(r => !r.is_withdrawn && !r.is_draft && r.is_released && new Date(r.deadline) >= new Date()).length;
+    const totalSubs = submissions.length;
+    const uniqueSuppliers = new Set(submissions.map(s => s.contractor_email)).size;
+
+    summaryEl.innerHTML = renderSummaryCard('Total RFQs', totalRFQs, '#1B3A5C')
+      + renderSummaryCard('Active RFQs', activeRFQs, '#27AE60')
+      + renderSummaryCard('Total Submissions', totalSubs, '#E67E22')
+      + renderSummaryCard('Unique Suppliers', uniqueSuppliers, '#2980B9');
+
+    // --- Pipeline Chart ---
+    const statusCounts = {};
+    submissions.forEach(s => {
+      statusCounts[s.status] = (statusCounts[s.status] || 0) + 1;
+    });
+    renderPipelineChart('reports-pipeline-chart', 'reports-pipeline-legend', statusCounts, totalSubs);
+
+    // --- Monthly Chart ---
+    renderMonthlyChart('reports-monthly-chart', submissions);
+
+    // --- RFQ Performance Table ---
+    const tbody = document.querySelector('#reports-rfq-table tbody');
+    if (rfqs && rfqs.length > 0) {
+      tbody.innerHTML = rfqs.map(rfq => {
+        const rfqSubs = submissions.filter(s => s.rfq_id === rfq.id);
+        const status = rfqListingStatus(rfq);
+        const approved = rfqSubs.filter(s => s.status === 'approved').length;
+        const rejected = rfqSubs.filter(s => s.status === 'rejected').length;
+        return `<tr style="border-bottom:1px solid var(--border);">
+          <td style="padding:10px 8px; font-weight:600;">${escapeHtmlClient(rfq.rfq_name || rfq.project_name || 'Untitled')}</td>
+          <td style="padding:10px 8px;">${rfq.deadline ? new Date(rfq.deadline).toLocaleDateString('en-ZA') : '—'}</td>
+          <td style="padding:10px 8px;"><span style="display:inline-block; padding:3px 10px; border-radius:12px; font-size:12px; font-weight:600; background:${status.bg}; color:${status.color};">${status.label}</span></td>
+          <td style="padding:10px 8px; text-align:center; font-weight:600;">${rfqSubs.length}</td>
+          <td style="padding:10px 8px; text-align:center; color:#27AE60; font-weight:600;">${approved}</td>
+          <td style="padding:10px 8px; text-align:center; color:#E74C3C; font-weight:600;">${rejected}</td>
+        </tr>`;
+      }).join('');
+    } else {
+      tbody.innerHTML = '<tr><td colspan="6" style="padding:20px; text-align:center; color:var(--border);">No RFQs found.</td></tr>';
+    }
+
+    // Store for CSV download
+    window._adminReportRFQs = rfqs || [];
+    window._adminReportSubs = submissions;
+
+  } catch (err) {
+    console.error('Error loading admin reports:', err);
+    summaryEl.innerHTML = '<p style="color:#E74C3C;">Failed to load reports. Please try again.</p>';
+  }
+}
+
+function renderSummaryCard(label, value, color) {
+  return `<div class="card" style="text-align:center; padding:20px; border-top:3px solid ${color};">
+    <p style="margin:0 0 6px 0; font-size:28px; font-weight:800; color:${color};">${value}</p>
+    <p style="margin:0; font-size:13px; color:var(--border); font-weight:600; text-transform:uppercase; letter-spacing:0.5px;">${label}</p>
+  </div>`;
+}
+
+function renderPipelineChart(chartId, legendId, statusCounts, total) {
+  const chartEl = document.getElementById(chartId);
+  const legendEl = document.getElementById(legendId);
+  if (!total || total === 0) {
+    chartEl.innerHTML = '<p style="color:var(--border); font-size:14px; text-align:center;">No submissions yet.</p>';
+    legendEl.innerHTML = '';
+    return;
+  }
+
+  // Horizontal stacked bar
+  let barHtml = '<div style="display:flex; border-radius:8px; overflow:hidden; height:36px;">';
+  let legendHtml = '';
+  const orderedStatuses = ['submitted', 'under_review', 'info_requested', 'response_received', 'approved', 'rejected'];
+  orderedStatuses.forEach(status => {
+    const count = statusCounts[status] || 0;
+    if (count === 0) return;
+    const pct = ((count / total) * 100).toFixed(1);
+    const info = PIPELINE_COLORS[status] || { color: '#95A5A6', label: status };
+    barHtml += `<div style="width:${pct}%; background:${info.color}; display:flex; align-items:center; justify-content:center; color:white; font-size:12px; font-weight:700; min-width:28px;" title="${info.label}: ${count} (${pct}%)">${count}</div>`;
+    legendHtml += `<div style="display:flex; align-items:center; gap:5px;"><span style="display:inline-block; width:12px; height:12px; border-radius:2px; background:${info.color};"></span>${info.label}: ${count} (${pct}%)</div>`;
+  });
+  barHtml += '</div>';
+  chartEl.innerHTML = barHtml;
+  legendEl.innerHTML = legendHtml;
+}
+
+function renderMonthlyChart(containerId, submissions) {
+  const container = document.getElementById(containerId);
+  if (!submissions || submissions.length === 0) {
+    container.innerHTML = '<p style="color:var(--border); font-size:14px; text-align:center;">No submissions yet.</p>';
+    return;
+  }
+
+  // Group by month
+  const monthly = {};
+  submissions.forEach(s => {
+    const d = new Date(s.created_at);
+    const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    monthly[key] = (monthly[key] || 0) + 1;
+  });
+
+  const sortedMonths = Object.keys(monthly).sort();
+  const maxVal = Math.max(...Object.values(monthly));
+
+  let html = '<div style="display:flex; align-items:flex-end; gap:6px; height:180px; padding-top:10px;">';
+  sortedMonths.forEach(month => {
+    const count = monthly[month];
+    const heightPct = maxVal > 0 ? (count / maxVal) * 100 : 0;
+    const [y, m] = month.split('-');
+    const label = new Date(y, parseInt(m) - 1).toLocaleString('en-ZA', { month: 'short', year: '2-digit' });
+    html += `<div style="flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; height:100%;">
+      <span style="font-size:11px; font-weight:700; color:var(--primary); margin-bottom:4px;">${count}</span>
+      <div style="width:100%; max-width:48px; height:${Math.max(heightPct, 4)}%; background:linear-gradient(180deg, #E67E22, #F39C12); border-radius:4px 4px 0 0;"></div>
+      <span style="font-size:10px; color:var(--border); margin-top:4px; white-space:nowrap;">${label}</span>
+    </div>`;
+  });
+  html += '</div>';
+  container.innerHTML = html;
+}
+
+function downloadReportCSV(type) {
+  if (type === 'submissions' && window._adminReportSubs) {
+    const rows = [['RFQ ID', 'Contractor Name', 'Contractor Email', 'Status', 'Quoted Price', 'Submitted']];
+    window._adminReportSubs.forEach(s => {
+      rows.push([s.rfq_id, s.contractor_name, s.contractor_email, s.status, s.quoted_price || '', s.created_at]);
+    });
+    triggerCSVDownload(rows, 'submissions_report.csv');
+  } else if (type === 'rfqs' && window._adminReportRFQs) {
+    const rows = [['RFQ Name', 'Deadline', 'Created', 'Withdrawn', 'Draft', 'Released']];
+    window._adminReportRFQs.forEach(r => {
+      rows.push([r.rfq_name || r.project_name, r.deadline, r.created_at, r.is_withdrawn ? 'Yes' : 'No', r.is_draft ? 'Yes' : 'No', r.is_released ? 'Yes' : 'No']);
+    });
+    triggerCSVDownload(rows, 'rfqs_report.csv');
+  }
+}
+
+function triggerCSVDownload(rows, filename) {
+  const csv = rows.map(row => row.map(cell => '"' + String(cell).replace(/"/g, '""') + '"').join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// ===== SUPPLIER / CONTRACTOR — MY REPORTS =====
+
+function openSupplierReports() {
+  if (!currentApplicantEmail) {
+    showToast('Please enter your email first to view your reports.', 'error');
+    return;
+  }
+  hideAllPublicSections();
+  document.getElementById('supplier-reports-view').style.display = 'block';
+  document.getElementById('hero-section').style.display = 'none';
+  document.getElementById('hero-marketplace-extras').style.display = 'none';
+  loadSupplierReports();
+}
+
+function closeSupplierReports() {
+  document.getElementById('supplier-reports-view').style.display = 'none';
+  showLandingView();
+  // Restore "My Reports" button (showLandingView resets to loggedOut)
+  if (currentApplicantEmail) {
+    setHeaderActions('supplier-loggedIn');
+  }
+}
+
+async function loadSupplierReports() {
+  const email = currentApplicantEmail;
+  if (!email) return;
+
+  const summaryEl = document.getElementById('supplier-reports-summary');
+  summaryEl.innerHTML = '<p style="color:var(--border); font-size:14px;">Loading your reports...</p>';
+
+  try {
+    // Fetch this supplier's submissions with RFQ details
+    const { data: subs, error: subErr } = await client
+      .from('rfq_submissions')
+      .select('id, rfq_id, contractor_name, status, created_at, quoted_price, rfqs(rfq_name, project_name, deadline, company_id, companies(name))')
+      .eq('contractor_email', email)
+      .order('created_at', { ascending: false });
+    if (subErr) throw subErr;
+
+    const submissions = subs || [];
+
+    // Summary cards
+    const total = submissions.length;
+    const approved = submissions.filter(s => s.status === 'approved').length;
+    const pending = submissions.filter(s => ['submitted', 'under_review', 'info_requested', 'response_received'].includes(s.status)).length;
+    const rejected = submissions.filter(s => s.status === 'rejected').length;
+
+    summaryEl.innerHTML = renderSummaryCard('Total Submissions', total, '#1B3A5C')
+      + renderSummaryCard('Pending / In Review', pending, '#F39C12')
+      + renderSummaryCard('Approved', approved, '#27AE60')
+      + renderSummaryCard('Rejected', rejected, '#E74C3C');
+
+    // Pipeline chart
+    const statusCounts = {};
+    submissions.forEach(s => {
+      statusCounts[s.status] = (statusCounts[s.status] || 0) + 1;
+    });
+    renderPipelineChart('supplier-reports-pipeline', 'supplier-reports-legend', statusCounts, total);
+
+    // Submission history table
+    const tbody = document.querySelector('#supplier-reports-table tbody');
+    if (submissions.length > 0) {
+      tbody.innerHTML = submissions.map(s => {
+        const rfq = s.rfqs || {};
+        const company = rfq.companies || {};
+        const statusInfo = PIPELINE_COLORS[s.status] || { color: '#95A5A6', label: s.status };
+        return `<tr style="border-bottom:1px solid var(--border);">
+          <td style="padding:10px 8px; font-weight:600;">${escapeHtmlClient(rfq.rfq_name || rfq.project_name || 'Untitled')}</td>
+          <td style="padding:10px 8px;">${escapeHtmlClient(company.name || '—')}</td>
+          <td style="padding:10px 8px;">${new Date(s.created_at).toLocaleDateString('en-ZA')}</td>
+          <td style="padding:10px 8px;"><span style="display:inline-block; padding:3px 10px; border-radius:12px; font-size:12px; font-weight:600; background:${statusInfo.color}20; color:${statusInfo.color};">${statusInfo.label}</span></td>
+          <td style="padding:10px 8px; text-align:right;">${s.quoted_price ? 'R ' + Number(s.quoted_price).toLocaleString('en-ZA') : '—'}</td>
+        </tr>`;
+      }).join('');
+    } else {
+      tbody.innerHTML = '<tr><td colspan="5" style="padding:20px; text-align:center; color:var(--border);">You haven\'t submitted any quotations yet.</td></tr>';
+    }
+
+    // Store for CSV
+    window._supplierReportSubs = submissions;
+
+  } catch (err) {
+    console.error('Error loading supplier reports:', err);
+    summaryEl.innerHTML = '<p style="color:#E74C3C;">Failed to load your reports. Please try again.</p>';
+  }
+}
+
+function downloadSupplierReportCSV() {
+  if (!window._supplierReportSubs) return;
+  const rows = [['RFQ Name', 'Company', 'Status', 'Quoted Price', 'Submitted']];
+  window._supplierReportSubs.forEach(s => {
+    const rfq = s.rfqs || {};
+    const company = rfq.companies || {};
+    rows.push([rfq.rfq_name || rfq.project_name || '', company.name || '', s.status, s.quoted_price || '', s.created_at]);
+  });
+  triggerCSVDownload(rows, 'my_submissions_report.csv');
 }
 
 // Super Admin dashboard uses its own tab/button classes (.super-tab /
