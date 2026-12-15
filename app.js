@@ -4434,6 +4434,149 @@ function switchSuperAdminTab(tabName, button) {
 
   document.getElementById(tabName + '-tab').style.display = 'block';
   if (button) button.classList.add('active');
+
+  if (tabName === 'super-reports') {
+    loadSuperAdminReports();
+  }
+}
+
+// ===== SUPER ADMIN — PLATFORM REPORTS =====
+
+async function loadSuperAdminReports() {
+  const summaryEl = document.getElementById('super-reports-summary');
+  summaryEl.innerHTML = '<p style="color:var(--border); font-size:14px;">Loading platform reports...</p>';
+
+  try {
+    // Fetch all companies
+    const { data: companies, error: compErr } = await client
+      .from('companies')
+      .select('id, name')
+      .order('name');
+    if (compErr) throw compErr;
+
+    // Fetch all RFQs
+    const { data: rfqs, error: rfqErr } = await client
+      .from('rfqs')
+      .select('id, rfq_name, project_name, deadline, is_withdrawn, is_draft, is_released, company_id, created_at')
+      .order('created_at', { ascending: false });
+    if (rfqErr) throw rfqErr;
+
+    // Fetch all submissions
+    const { data: submissions, error: subErr } = await client
+      .from('rfq_submissions')
+      .select('id, rfq_id, contractor_name, contractor_email, status, created_at, quoted_price')
+      .order('created_at', { ascending: false });
+    if (subErr) throw subErr;
+
+    // Fetch supplier registrations
+    const { data: suppliers, error: supErr } = await client
+      .from('applicant_registrations')
+      .select('id, company_name, email, created_at')
+      .order('created_at', { ascending: false });
+    if (supErr) throw supErr;
+
+    const allRFQs = rfqs || [];
+    const allSubs = submissions || [];
+    const allSuppliers = suppliers || [];
+    const allCompanies = companies || [];
+
+    // --- Summary Cards ---
+    const totalCompanies = allCompanies.length;
+    const totalRFQs = allRFQs.length;
+    const totalSubs = allSubs.length;
+    const totalSuppliers = allSuppliers.length;
+    const activeRFQs = allRFQs.filter(r => !r.is_withdrawn && !r.is_draft && r.is_released && new Date(r.deadline) >= new Date()).length;
+
+    summaryEl.innerHTML = renderSummaryCard('Companies', totalCompanies, '#1B3A5C')
+      + renderSummaryCard('Total RFQs', totalRFQs, '#2980B9')
+      + renderSummaryCard('Active RFQs', activeRFQs, '#27AE60')
+      + renderSummaryCard('Total Submissions', totalSubs, '#E67E22')
+      + renderSummaryCard('Registered Suppliers', totalSuppliers, '#8E44AD');
+
+    // --- Pipeline Chart ---
+    const statusCounts = {};
+    allSubs.forEach(s => {
+      statusCounts[s.status] = (statusCounts[s.status] || 0) + 1;
+    });
+    renderPipelineChart('super-reports-pipeline-chart', 'super-reports-pipeline-legend', statusCounts, totalSubs);
+
+    // --- Monthly Submissions Chart ---
+    renderMonthlyChart('super-reports-monthly-chart', allSubs);
+
+    // --- Company Performance Table ---
+    const rfqByCompany = {};
+    allRFQs.forEach(r => {
+      if (!rfqByCompany[r.company_id]) rfqByCompany[r.company_id] = [];
+      rfqByCompany[r.company_id].push(r);
+    });
+
+    const rfqIdToCompany = {};
+    allRFQs.forEach(r => { rfqIdToCompany[r.id] = r.company_id; });
+
+    const subsByCompany = {};
+    allSubs.forEach(s => {
+      const cid = rfqIdToCompany[s.rfq_id];
+      if (!cid) return;
+      if (!subsByCompany[cid]) subsByCompany[cid] = [];
+      subsByCompany[cid].push(s);
+    });
+
+    const companyTbody = document.querySelector('#super-reports-company-table tbody');
+    if (allCompanies.length > 0) {
+      companyTbody.innerHTML = allCompanies.map(c => {
+        const cRfqs = rfqByCompany[c.id] || [];
+        const cSubs = subsByCompany[c.id] || [];
+        const approved = cSubs.filter(s => s.status === 'approved').length;
+        const rejected = cSubs.filter(s => s.status === 'rejected').length;
+        const avgPerRfq = cRfqs.length > 0 ? (cSubs.length / cRfqs.length).toFixed(1) : '0';
+        return `<tr style="border-bottom:1px solid var(--border);">
+          <td style="padding:10px 8px; font-weight:600;">${escapeHtmlClient(c.name)}</td>
+          <td style="padding:10px 8px; text-align:center;">${cRfqs.length}</td>
+          <td style="padding:10px 8px; text-align:center; font-weight:600;">${cSubs.length}</td>
+          <td style="padding:10px 8px; text-align:center; color:#27AE60; font-weight:600;">${approved}</td>
+          <td style="padding:10px 8px; text-align:center; color:#E74C3C; font-weight:600;">${rejected}</td>
+          <td style="padding:10px 8px; text-align:center;">${avgPerRfq}</td>
+        </tr>`;
+      }).join('');
+    } else {
+      companyTbody.innerHTML = '<tr><td colspan="6" style="padding:20px; text-align:center; color:var(--border);">No companies found.</td></tr>';
+    }
+
+    // --- Supplier Registrations Chart ---
+    renderMonthlyChart('super-reports-registrations-chart', allSuppliers);
+
+    // Store for CSV download
+    window._superReportRFQs = allRFQs;
+    window._superReportSubs = allSubs;
+    window._superReportSuppliers = allSuppliers;
+    window._superReportCompanies = allCompanies;
+
+  } catch (err) {
+    console.error('Error loading super admin reports:', err);
+    summaryEl.innerHTML = '<p style="color:#E74C3C;">Failed to load platform reports. Please try again.</p>';
+  }
+}
+
+function downloadSuperReportCSV(type) {
+  if (type === 'submissions' && window._superReportSubs) {
+    const rows = [['RFQ ID', 'Contractor Name', 'Contractor Email', 'Status', 'Quoted Price', 'Submitted']];
+    window._superReportSubs.forEach(s => {
+      rows.push([s.rfq_id, s.contractor_name, s.contractor_email, s.status, s.quoted_price || '', s.created_at]);
+    });
+    triggerCSVDownload(rows, 'platform_submissions_report.csv');
+  } else if (type === 'rfqs' && window._superReportRFQs) {
+    const rows = [['RFQ Name', 'Company ID', 'Deadline', 'Created', 'Withdrawn', 'Draft', 'Released']];
+    window._superReportRFQs.forEach(r => {
+      rows.push([r.rfq_name || r.project_name, r.company_id, r.deadline, r.created_at, r.is_withdrawn ? 'Yes' : 'No', r.is_draft ? 'Yes' : 'No', r.is_released ? 'Yes' : 'No']);
+    });
+    triggerCSVDownload(rows, 'platform_rfqs_report.csv');
+  } else if (type === 'suppliers' && window._superReportSuppliers) {
+    const rows = [['Company Name', 'Email', 'Registered']];
+    window._superReportSuppliers.forEach(s => {
+      rows.push([s.company_name, s.email, s.created_at]);
+    });
+    triggerCSVDownload(rows, 'platform_suppliers_report.csv');
+  }
 }
 
 // ===== SETTINGS =====
